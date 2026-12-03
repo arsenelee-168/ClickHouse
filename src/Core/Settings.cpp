@@ -7391,6 +7391,14 @@ The setting has no effect on tables in a catalog that writes the metadata files 
     DECLARE(UInt64, iceberg_data_file_size_lower_threshold_compaction, 384_MiB, R"(
 Data files smaller than this are selected for compaction.
 
+More precisely, it applies to sorted runs: the files written by the pieces of one compaction merge, which cover
+consecutive ranges of the sort key. A file not written by compaction is a run of one file. The runs of a partition smaller
+than this are merged with each other within the limits of a merge (`iceberg_compaction_max_bytes_to_merge`,
+`iceberg_compaction_max_rows_to_merge` and `iceberg_max_number_datafiles_to_compact`). The bigger runs of a table with a
+sort order are merged with each other by the merge selector of `MergeTree`, which merges the runs of similar size, so that
+the number of runs grows logarithmically with the amount of data. In a table without a sort order the bigger runs are not
+merged.
+
 The default is `0.75` of the documented default of the Iceberg table property `write.target-file-size-bytes`
 (512 MiB), which is how the `rewrite_data_files` procedure derives its `min-file-size-bytes` option,
 see https://iceberg.apache.org/docs/1.5.2/configuration/.
@@ -7409,6 +7417,9 @@ The same as `max_bytes_to_merge_at_max_space_in_pool` for `MergeTree`: when the 
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, the limit is lowered down to `max_bytes_to_merge_at_min_space_in_pool`
 (both from the `merge_tree` section of the config).
 The files of a partition that do not fit are merged by the next merges. Does not apply to a merge that applies position delete files.
+In a table with a sort order, it also limits the total size of the sorted runs merged together; such a merge is split into pieces by
+ranges of the sort key, of about twice `iceberg_data_file_size_lower_threshold_compaction` each, which write one file each, run in
+parallel and commit independently.
 )", 0, \
         {"26.11", 150_GiB, 150_GiB, "New setting. Limits the total size of the files of a compaction merge, the same way as `max_bytes_to_merge_at_max_space_in_pool` does for `MergeTree`."}) \
     DECLARE(UInt64, iceberg_compaction_max_rows_to_merge, std::numeric_limits<UInt64>::max(), R"(
@@ -10496,7 +10507,7 @@ Enable distributed index analysis even for non SharedMergeTree (cloud only engin
 )", 0, \
         {"26.1", false, false, "New setting"}) \
     DECLARE(Bool, distributed_index_analysis_on_stateless_workers, false, R"(
-Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the tables on object storage of a shared table. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
+Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the reads of tables on object storage of a shared table whose primary key condition can prune, except reads with `FINAL`, `SAMPLE`, a `_part_offset` condition, vector search, top-k or an `IN` set that cannot be shipped. The workers neither fold the partition values into the condition (`use_constant_folding_in_index_analysis`) nor bound key columns by the partition minmax index, so they can select more granules than the local analysis. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
     DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
@@ -11951,7 +11962,7 @@ Serialize the distributed query plan for execution at replicas.
 )", PRIVATE_PREVIEW, \
         {"26.4", false, false, "New setting to serialize distributed plan for replicas"}) \
     DECLARE(String, distributed_plan_worker_cluster, "", R"(
-Name of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
 )", PRIVATE_PREVIEW, \
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(
