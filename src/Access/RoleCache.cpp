@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <boost/container/flat_set.hpp>
 #include <base/FnTraits.h>
+#include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -80,11 +81,21 @@ void RoleCache::ensureSubscribed()
         {
             /// Declared before `lock` to send the notifications after the mutex is unlocked, including the ones
             /// collected before a throw: a retried recalculation finds the same `EnabledRolesInfo` and does not
-            /// notify again.
+            /// notify again. For the same reason a throwing subscriber must not stop the delivery to the others:
+            /// its exception is logged, as `AccessChangesNotifier::sendNotifications` would do anyway.
             EnabledRoles::Notifications notifications;
             SCOPE_EXIT({
                 for (const auto & notification : notifications)
-                    notification();
+                {
+                    try
+                    {
+                        notification();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(getLogger("RoleCache"));
+                    }
+                }
             });
 
             std::lock_guard lock{mutex};
